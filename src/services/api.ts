@@ -1534,11 +1534,16 @@ export async function loginUser(loginId: string, password: string): Promise<User
     const lowerId = cleanId.toLowerCase();
     const cleanIdAlnum = lowerId.replace(/[^a-z0-9]/g, '');
 
+    const cleanDigits = lowerId.replace(/\D/g, '');
+    const cleanPhone10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : '';
+
     let matchedUser = users.find((u: UserAccount) => {
       if (!u) return false;
       const uIdNo = normalizeUniversalText(u.idNo || (u as any).loginId || (u as any).userId || '').trim().toLowerCase();
       const uIdNoAlnum = uIdNo.replace(/[^a-z0-9]/g, '');
       const uInternalId = normalizeUniversalText(u.id || '').trim().toLowerCase();
+      const uPhoneDigits = normalizeUniversalText(u.phone || (u as any)['Phone'] || (u as any)['Mobile'] || '').replace(/\D/g, '');
+      const uPhone10 = uPhoneDigits.length >= 10 ? uPhoneDigits.slice(-10) : '';
       const uBadge = normalizeUniversalText(u.badgeNo || '').trim().toLowerCase();
       const uBadgeAlnum = uBadge.replace(/[^a-z0-9]/g, '');
       const uName = normalizeUniversalText(u.name || (u as any)['Full Name'] || '').trim().toLowerCase();
@@ -1549,16 +1554,27 @@ export async function loginUser(loginId: string, password: string): Promise<User
       if (uIdNo && uIdNo === lowerId) return true;
       if (cleanIdAlnum && uIdNoAlnum && uIdNoAlnum === cleanIdAlnum) return true;
       if (uInternalId && uInternalId === lowerId) return true;
+      if (cleanDigits && uPhoneDigits && uPhoneDigits === cleanDigits) return true;
+      if (cleanPhone10 && uPhone10 && uPhone10 === cleanPhone10) return true;
       if (uBadge && (uBadge === lowerId || (cleanIdAlnum && uBadgeAlnum === cleanIdAlnum))) return true;
       if (uName && (uName === lowerId || (cleanIdAlnum.length >= 3 && uNameAlnum === cleanIdAlnum))) return true;
       if (uAgency && (uAgency === lowerId || (cleanIdAlnum.length >= 3 && uAgencyAlnum === cleanIdAlnum))) return true;
-      if (cleanIdAlnum.length >= 3 && (uNameAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uNameAlnum))) return true;
-      if (cleanIdAlnum.length >= 3 && uAgencyAlnum && (uAgencyAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uAgencyAlnum))) return true;
       return false;
     });
 
+    if (!matchedUser && cleanIdAlnum.length >= 3) {
+      matchedUser = users.find((u: UserAccount) => {
+        if (!u) return false;
+        const uNameAlnum = normalizeUniversalText(u.name || (u as any)['Full Name'] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        const uAgencyAlnum = normalizeUniversalText((u as any).agencyName || (u as any)['Agency Name'] || (u as any).agency || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (uNameAlnum && (uNameAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uNameAlnum))) return true;
+        if (uAgencyAlnum && (uAgencyAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uAgencyAlnum))) return true;
+        return false;
+      });
+    }
+
     if (!matchedUser) {
-      throw new Error('ভুল ইউজার আইডি! সঠিক ইউজার আইডি দিন। (Invalid User ID)');
+      throw new Error('ভুল ইউজার আইডি বা মোবাইল নম্বর! সঠিক তথ্য দিন। (Invalid User ID / Phone)');
     }
 
     let passValid = await checkClientPasswordMatch(matchedUser, cleanPass);

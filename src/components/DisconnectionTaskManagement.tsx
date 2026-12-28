@@ -730,14 +730,14 @@ export const DisconnectionTaskManagement: React.FC<DisconnectionTaskManagementPr
       if (!document.hidden && !inFlightRef.current && externalTasks === undefined) {
         loadData(true, false);
       }
-    }, 30000);
+    }, 60000);
     const onGlobalRefresh = () => {
       if (externalTasks !== undefined) return; // Parent App.tsx already handles global refresh cleanly
       inFlightRef.current = false;
       loadData(true, true);
     };
     const onFocusOrVisible = () => {
-      if (!document.hidden && !inFlightRef.current && externalTasks === undefined && Date.now() - lastBackupPollTsRef.current >= 8000) {
+      if (!document.hidden && !inFlightRef.current && externalTasks === undefined && Date.now() - lastBackupPollTsRef.current >= 15000) {
         loadData(true, false);
       }
     };
@@ -765,7 +765,7 @@ export const DisconnectionTaskManagement: React.FC<DisconnectionTaskManagementPr
       } else if (!inFlightRef.current) {
         loadData(false, false);
       }
-    }, 8000);
+    }, 20000);
     return () => clearInterval(liveModalInterval);
   }, [isAgencyLastUpdatesOpen, loadData]);
 

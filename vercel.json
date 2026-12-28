@@ -4,6 +4,14 @@
       "maxDuration": 60
     }
   },
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/wbsedcl/live-check", "destination": "/api/wbsedcl/live-check" },
     { "source": "/api/wbsedcl/download-official-pdf", "destination": "/api/wbsedcl/download-official-pdf" },

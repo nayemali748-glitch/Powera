@@ -426,7 +426,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     >
                       <User className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-[#00e5ff] stroke-[2.2]" />
                       <span>
-                        User ID{' '}
+                        User ID / Phone Number{' '}
                         <span className="text-[#ef4444] font-bold">*</span>
                       </span>
                     </label>

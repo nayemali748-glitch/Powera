@@ -56,15 +56,26 @@ const submissionIdMap = new Map<string, IdempotencyRecord>();
 const inFlightSubmissions = new Map<string, Promise<any>>();
 const SUBMISSION_IDEMPOTENCY_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
-// Clean old idempotency records periodically
-setInterval(() => {
-  const now = Date.now();
-  for (const [subId, record] of submissionIdMap.entries()) {
-    if (now - record.timestamp > SUBMISSION_IDEMPOTENCY_TTL_MS) {
-      submissionIdMap.delete(subId);
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+function writeCacheJson(filePath: string, data: any) {
+  if (IS_VERCEL) return;
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data), 'utf-8');
+  } catch {}
+}
+
+// Clean old idempotency records periodically (standalone server only)
+if (!IS_VERCEL) {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [subId, record] of submissionIdMap.entries()) {
+      if (now - record.timestamp > SUBMISSION_IDEMPOTENCY_TTL_MS) {
+        submissionIdMap.delete(subId);
+      }
     }
-  }
-}, 60000).unref();
+  }, 60000).unref();
+}
 
 // Bengali digit normalizer
 function normalizeUniversal(val: any): string {
@@ -276,6 +287,7 @@ try {
 } catch {}
 
 function saveLargeImagesToDisk() {
+  if (IS_VERCEL) return;
   try {
     const obj: Record<string, string> = {};
     for (const [k, v] of largeImagesMap.entries()) {
@@ -286,6 +298,7 @@ function saveLargeImagesToDisk() {
 }
 
 function saveUploadedPhotoLinksToDisk() {
+  if (IS_VERCEL) return;
   try {
     const obj: Record<string, string> = {};
     for (const [k, v] of uploadedPhotoLinksMap.entries()) {
@@ -943,9 +956,7 @@ function saveUsersStateToDisk(users: any[]) {
     return true;
   });
   cachedUsersState = { users: filtered, timestamp: Date.now() };
-  try {
-    fs.writeFileSync(USERS_CACHE_FILE, JSON.stringify(filtered), 'utf-8');
-  } catch {}
+  writeCacheJson(USERS_CACHE_FILE, filtered);
 }
 
 function upsertUserIntoCachedState(userObj: any) {
@@ -1359,35 +1370,49 @@ function findMatchingUserInList(users: any[], cleanId: string): any {
   if (!Array.isArray(users) || users.length === 0) return null;
   const lowerId = cleanId.toLowerCase();
   const cleanIdAlnum = lowerId.replace(/[^a-z0-9]/g, '');
+  const cleanDigits = lowerId.replace(/\D/g, '');
+  const cleanPhone10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : '';
 
-  return users.find((u: any) => {
+  // Pass 1: Direct exact matches (prevents fuzzy name/agency substrings from matching the wrong user)
+  const exactMatch = users.find((u: any) => {
     if (!u) return false;
     const uIdNo = normalizeUniversal(u['User ID'] || u.idNo || u.loginId || u.userId || '').trim().toLowerCase();
     const uIdNoAlnum = uIdNo.replace(/[^a-z0-9]/g, '');
     const uInternalId = normalizeUniversal(u.id || '').trim().toLowerCase();
     const uBadge = normalizeUniversal(u.badgeNo || u['Badge No'] || '').trim().toLowerCase();
     const uBadgeAlnum = uBadge.replace(/[^a-z0-9]/g, '');
+    const uPhoneDigits = normalizeUniversal(u['Phone'] || u.phone || u['Mobile'] || u.mobile || '').replace(/\D/g, '');
+    const uPhone10 = uPhoneDigits.length >= 10 ? uPhoneDigits.slice(-10) : '';
     const uName = normalizeUniversal(u['Full Name'] || u.name || u['Name'] || '').trim().toLowerCase();
     const uNameAlnum = uName.replace(/[^a-z0-9]/g, '');
     const uAgency = normalizeUniversal(u['Agency Name'] || u.agencyName || u['Agency'] || u.agency || '').trim().toLowerCase();
     const uAgencyAlnum = uAgency.replace(/[^a-z0-9]/g, '');
 
-    // Direct exact matches
     if (uIdNo && uIdNo === lowerId) return true;
     if (cleanIdAlnum && uIdNoAlnum && uIdNoAlnum === cleanIdAlnum) return true;
     if (uInternalId && uInternalId === lowerId) return true;
+    if (cleanDigits && uPhoneDigits && uPhoneDigits === cleanDigits) return true;
+    if (cleanPhone10 && uPhone10 && uPhone10 === cleanPhone10) return true;
     if (uBadge && (uBadge === lowerId || (cleanIdAlnum && uBadgeAlnum === cleanIdAlnum))) return true;
     if (uName && (uName === lowerId || (cleanIdAlnum.length >= 3 && uNameAlnum === cleanIdAlnum))) return true;
     if (uAgency && (uAgency === lowerId || (cleanIdAlnum.length >= 3 && uAgencyAlnum === cleanIdAlnum))) return true;
-
-    // Substring matches for Agency names (min 3 chars)
-    if (cleanIdAlnum.length >= 3) {
-      if (uNameAlnum && (uNameAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uNameAlnum))) return true;
-      if (uAgencyAlnum && (uAgencyAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uAgencyAlnum))) return true;
-    }
-
     return false;
   });
+  if (exactMatch) return exactMatch;
+
+  // Pass 2: Substring fallback for Agency / Full Name (min 3 chars)
+  if (cleanIdAlnum.length >= 3) {
+    return users.find((u: any) => {
+      if (!u) return false;
+      const uNameAlnum = normalizeUniversal(u['Full Name'] || u.name || u['Name'] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      const uAgencyAlnum = normalizeUniversal(u['Agency Name'] || u.agencyName || u['Agency'] || u.agency || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (uNameAlnum && (uNameAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uNameAlnum))) return true;
+      if (uAgencyAlnum && (uAgencyAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uAgencyAlnum))) return true;
+      return false;
+    });
+  }
+
+  return null;
 }
 
 function checkUserPasswordMatch(matchedUser: any, cleanPass: string): boolean {
@@ -1544,7 +1569,7 @@ async function authenticateUserCredentials(rawId: any, rawPassword: any): Promis
       status: 401,
       body: {
         success: false,
-        error: 'ভুল ইউজার আইডি! সঠিক ইউজার আইডি দিন। (Invalid User ID)'
+        error: 'ভুল ইউজার আইডি বা মোবাইল নম্বর! সঠিক তথ্য দিন। (Invalid User ID / Phone)'
       }
     };
   }
@@ -2197,7 +2222,7 @@ app.all('/api/gas-proxy', async (req, res) => {
         if (cachedDisconnectionState && Array.isArray(cachedDisconnectionState.tasks)) {
           const idx = cachedDisconnectionState.tasks.findIndex((t: any) => String(t.consumerId || t['Consumer Id'] || '').trim().toLowerCase() === cIdKey);
           if (idx !== -1) cachedDisconnectionState.tasks[idx] = mergedTask;
-          try { fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify(cachedDisconnectionState.tasks), 'utf-8'); } catch {}
+          writeCacheJson(DISC_CACHE_FILE, cachedDisconnectionState.tasks);
         }
       }
       enqueueGasWrite(async () => {
@@ -2387,6 +2412,13 @@ function loadDiskPersistence() {
 
 function saveTombstonesToDisk() {
   cachedMergedDiscSnapshot = null;
+  if (IS_VERCEL) {
+    const now = Date.now();
+    for (const [k, ts] of deletedTombstoneMap.entries()) {
+      if (now - ts >= TOMBSTONE_GRACE_MS) deletedTombstoneMap.delete(k);
+    }
+    return;
+  }
   try {
     const now = Date.now();
     const obj: Record<string, number> = {};
@@ -2403,6 +2435,8 @@ function saveTombstonesToDisk() {
 
 function saveDiscOverlayToDisk() {
   cachedMergedDiscSnapshot = null;
+  cachedMergedDiscTasksOnly = null;
+  if (IS_VERCEL) return;
   try {
     const obj: Record<string, any> = {};
     for (const [k, v] of localDisconnectionOverlayMap.entries()) {
@@ -2413,6 +2447,7 @@ function saveDiscOverlayToDisk() {
 }
 
 function saveEntriesOverlayToDisk() {
+  if (IS_VERCEL) return;
   try {
     const obj: Record<string, any> = {};
     for (const [k, v] of localEntriesOverlayMap.entries()) {
@@ -2499,14 +2534,14 @@ function registerDeletedRecord(id?: string, consumerId?: string, submissionId?: 
       cachedEntriesState.entries = nextEntries;
       entriesVersion++;
       entriesDigest = computeEntriesDigest(nextEntries);
-      try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(nextEntries), 'utf-8'); } catch {}
+      writeCacheJson(ENTRIES_CACHE_FILE, nextEntries);
     }
   }
 
   if (cachedDisconnectionState && Array.isArray(cachedDisconnectionState.tasks)) {
     const deletedNormId = normalizeConsumerIdKey(consumerId || id || submissionId || '');
     cachedDisconnectionState.tasks = cachedDisconnectionState.tasks.filter(t => !isRecordDeleted(t));
-    try { fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify(cachedDisconnectionState.tasks), 'utf-8'); } catch {}
+    writeCacheJson(DISC_CACHE_FILE, cachedDisconnectionState.tasks);
     if (deletedNormId) {
       recordDiscDelta([], [deletedNormId], false);
     }
@@ -2682,8 +2717,8 @@ async function handleClearAllProductionDatabase(): Promise<{ message: string; cl
   saveTombstonesToDisk();
   saveDiscOverlayToDisk();
   saveEntriesOverlayToDisk();
-  try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify([]), 'utf-8'); } catch {}
-  try { fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify([]), 'utf-8'); } catch {}
+  writeCacheJson(ENTRIES_CACHE_FILE, []);
+  writeCacheJson(DISC_CACHE_FILE, []);
 
   // Trigger non-blocking Google Sheets cleanup in background
   enqueueGasWrite(async () => {
@@ -3043,12 +3078,12 @@ async function handleFastCreateEntry(rawPayload: any, actionName = 'createEntry'
     cachedEntriesState.timestamp = Date.now();
     entriesVersion++;
     entriesDigest = computeEntriesDigest(cachedEntriesState.entries);
-    try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(cachedEntriesState.entries), 'utf-8'); } catch {}
+    writeCacheJson(ENTRIES_CACHE_FILE, cachedEntriesState.entries);
   } else {
     cachedEntriesState = { entries: [normalized], timestamp: Date.now() };
     entriesVersion++;
     entriesDigest = computeEntriesDigest(cachedEntriesState.entries);
-    try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(cachedEntriesState.entries), 'utf-8'); } catch {}
+    writeCacheJson(ENTRIES_CACHE_FILE, cachedEntriesState.entries);
   }
 
   // Persist to Google Sheets in background
@@ -3181,7 +3216,7 @@ async function handleFastUpdateEntry(cleanId: string, bodyData: any): Promise<an
           cachedDisconnectionState.tasks.push(updatedDiscTask);
         }
         recordDiscDelta([updatedDiscTask], [], false);
-        try { fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify(cachedDisconnectionState.tasks), 'utf-8'); } catch {}
+        writeCacheJson(DISC_CACHE_FILE, cachedDisconnectionState.tasks);
       }
     }
 
@@ -3257,7 +3292,7 @@ async function handleFastUpdateEntry(cleanId: string, bodyData: any): Promise<an
     }
     entriesVersion++;
     entriesDigest = computeEntriesDigest(cachedEntriesState.entries);
-    try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(cachedEntriesState.entries), 'utf-8'); } catch {}
+    writeCacheJson(ENTRIES_CACHE_FILE, cachedEntriesState.entries);
   }
 
   // Persist update to Google Sheets in background write queue so UI responds in <10ms
@@ -3363,7 +3398,7 @@ async function refreshEntriesFromSheetInBackground() {
     if (nextDigest !== entriesDigest) {
       entriesDigest = nextDigest;
       entriesVersion++;
-      try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(combined), 'utf-8'); } catch {}
+      writeCacheJson(ENTRIES_CACHE_FILE, combined);
     }
     cachedEntriesState = { entries: combined, timestamp: Date.now() };
   } catch (err) {
@@ -3374,11 +3409,12 @@ async function refreshEntriesFromSheetInBackground() {
 }
 
 async function getFastMergedEntries(query: any = {}, forceRefresh = false): Promise<any[]> {
+  const bgStaleMs = IS_VERCEL ? 45000 : 15000;
   if (query?.category && String(query.category).toUpperCase().trim() !== 'ALL') {
     const canonicalTab = toSheetTabCategory(query.category);
     if (canonicalTab === 'Disconnection') {
       if (!forceRefresh && cachedDisconnectionState && cachedDisconnectionState.timestamp > 0 && Array.isArray(cachedDisconnectionState.tasks)) {
-        if (Date.now() - cachedDisconnectionState.timestamp > 15000) {
+        if (!IS_VERCEL && Date.now() - cachedDisconnectionState.timestamp > bgStaleMs) {
           refreshDisconnectionFromSheetInBackground();
         }
         return mergeSheetDisconnectionTasksWithOverlay(cachedDisconnectionState.tasks).map(t =>
@@ -3390,7 +3426,7 @@ async function getFastMergedEntries(query: any = {}, forceRefresh = false): Prom
     }
     const modCached = moduleEntriesCacheMap.get(canonicalTab);
     if (!forceRefresh && modCached && modCached.timestamp > 0 && Array.isArray(modCached.entries)) {
-      if (Date.now() - modCached.timestamp > 15000) {
+      if (!IS_VERCEL && Date.now() - modCached.timestamp > bgStaleMs) {
         fetchIsolatedModuleEntriesFromSheet(canonicalTab, true).catch(() => {});
       }
       return mergeEntriesWithOverlay(modCached.entries).filter(e => e.category === toFrontendCategory(canonicalTab));
@@ -3399,7 +3435,7 @@ async function getFastMergedEntries(query: any = {}, forceRefresh = false): Prom
   }
 
   if (!forceRefresh && cachedEntriesState && cachedEntriesState.timestamp > 0 && Array.isArray(cachedEntriesState.entries)) {
-    if (Date.now() - cachedEntriesState.timestamp > 15000) {
+    if (!IS_VERCEL && Date.now() - cachedEntriesState.timestamp > bgStaleMs) {
       refreshEntriesFromSheetInBackground();
     }
     return mergeEntriesWithOverlay(cachedEntriesState.entries);
@@ -3890,11 +3926,7 @@ try {
 } catch {}
 
 function saveWorkOrdersToDisk() {
-  try {
-    fs.writeFileSync(WORK_ORDERS_CACHE_FILE, JSON.stringify(serverWorkOrdersCache), 'utf-8');
-  } catch (err) {
-    console.warn('[WorkOrders] Disk save notice:', err);
-  }
+  writeCacheJson(WORK_ORDERS_CACHE_FILE, serverWorkOrdersCache);
 }
 
 function normalizeServerWorkOrder(raw: any): any {
@@ -4353,9 +4385,7 @@ try {
 } catch {}
 
 function saveChatToDisk() {
-  try {
-    fs.writeFileSync(CHAT_CACHE_FILE, JSON.stringify(serverChatCache), 'utf-8');
-  } catch {}
+  writeCacheJson(CHAT_CACHE_FILE, serverChatCache);
 }
 
 async function getChatMessagesList(workerId?: string): Promise<any[]> {
@@ -4852,7 +4882,7 @@ function isValidDisconnectionConsumerRow(e: any): boolean {
         return true;
       });
       if (cachedEntriesState.entries.length !== beforeLen) {
-        try { fs.writeFileSync(ENTRIES_CACHE_FILE, JSON.stringify(cachedEntriesState.entries), 'utf-8'); } catch {}
+        writeCacheJson(ENTRIES_CACHE_FILE, cachedEntriesState.entries);
       }
     }
   } catch {}
@@ -4901,11 +4931,12 @@ interface CachedMergedDiscSnapshot {
   workerPayloads: Map<string, { jsonBuffer: Buffer; gzipBuffer: Buffer }>;
 }
 let cachedMergedDiscSnapshot: CachedMergedDiscSnapshot | null = null;
+let cachedMergedDiscTasksOnly: { version: number; builtAt: number; hasPendingOverlay: boolean; tasks: any[] } | null = null;
 
 const discSseClients = new Set<any>();
 
 function broadcastDisconnectionEvent(eventType: string, payload: any) {
-  if (discSseClients.size === 0) return;
+  if (IS_VERCEL || discSseClients.size === 0) return;
   const frame = `event: ${eventType}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const clientRes of Array.from(discSseClients)) {
     try {
@@ -4918,7 +4949,7 @@ function broadcastDisconnectionEvent(eventType: string, payload: any) {
 
 let discCacheDiskTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleDiscCacheDiskWrite() {
-  if (discCacheDiskTimer) return;
+  if (IS_VERCEL || discCacheDiskTimer) return;
   discCacheDiskTimer = setTimeout(() => {
     discCacheDiskTimer = null;
     if (cachedDisconnectionState && Array.isArray(cachedDisconnectionState.tasks)) {
@@ -4948,6 +4979,7 @@ function getIndiaTodayYMD(): string {
 function invalidateDiscSnapshotCache() {
   discSnapshotVersion++;
   cachedMergedDiscSnapshot = null;
+  cachedMergedDiscTasksOnly = null;
 }
 
 function computeTaskComparisonKey(t: any): string {
@@ -5083,6 +5115,26 @@ function getDiscChangesSinceVersion(sinceVersion: number): {
   };
 }
 
+function getMergedDiscTasks(): { version: number; tasks: any[] } {
+  const now = Date.now();
+  if (
+    cachedMergedDiscTasksOnly &&
+    cachedMergedDiscTasksOnly.version === discSnapshotVersion &&
+    (!cachedMergedDiscTasksOnly.hasPendingOverlay || now - cachedMergedDiscTasksOnly.builtAt < 15000)
+  ) {
+    return { version: cachedMergedDiscTasksOnly.version, tasks: cachedMergedDiscTasksOnly.tasks };
+  }
+  const rawTasks = cachedDisconnectionState?.tasks || [];
+  const cleanList = mergeSheetDisconnectionTasksWithOverlay(rawTasks);
+  cachedMergedDiscTasksOnly = {
+    version: discSnapshotVersion,
+    builtAt: now,
+    hasPendingOverlay: localDisconnectionOverlayMap.size > 0,
+    tasks: cleanList
+  };
+  return { version: discSnapshotVersion, tasks: cleanList };
+}
+
 function getMergedDiscSnapshot(): CachedMergedDiscSnapshot {
   const now = Date.now();
   if (
@@ -5093,9 +5145,9 @@ function getMergedDiscSnapshot(): CachedMergedDiscSnapshot {
     return cachedMergedDiscSnapshot;
   }
 
-  const rawTasks = cachedDisconnectionState?.tasks || [];
-  const cleanList = mergeSheetDisconnectionTasksWithOverlay(rawTasks);
-  const builtVersion = discSnapshotVersion;
+  const merged = getMergedDiscTasks();
+  const cleanList = merged.tasks;
+  const builtVersion = merged.version;
   const defaultStats = computeLocalStats(cleanList);
   const defaultPayloadStr = JSON.stringify({
     success: true,
@@ -5108,7 +5160,7 @@ function getMergedDiscSnapshot(): CachedMergedDiscSnapshot {
     stats: defaultStats
   });
   const defaultJsonBuffer = Buffer.from(defaultPayloadStr, 'utf-8');
-  const defaultGzipBuffer = zlib.gzipSync(defaultJsonBuffer, { level: 1 });
+  const defaultGzipBuffer = IS_VERCEL ? Buffer.alloc(0) : zlib.gzipSync(defaultJsonBuffer, { level: 1 });
 
   const snapshot: CachedMergedDiscSnapshot = {
     version: builtVersion,
@@ -5127,21 +5179,23 @@ function getMergedDiscSnapshot(): CachedMergedDiscSnapshot {
 function sendCompressedJsonPayload(req: any, res: any, payloadObjOrJsonBuf: any, prebuiltGzipBuf?: Buffer) {
   const acceptsGzip = String(req.headers['accept-encoding'] || '').toLowerCase().includes('gzip');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  if (acceptsGzip) {
-    const gz = prebuiltGzipBuf || zlib.gzipSync(
-      Buffer.isBuffer(payloadObjOrJsonBuf)
-        ? payloadObjOrJsonBuf
-        : Buffer.from(JSON.stringify(payloadObjOrJsonBuf), 'utf-8'),
-      { level: 1 }
-    );
+  // On Vercel, let the Edge CDN compress responses automatically to save serverless CPU
+  if (acceptsGzip && prebuiltGzipBuf && prebuiltGzipBuf.length > 0) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Content-Length', String(prebuiltGzipBuf.length));
+    return res.end(prebuiltGzipBuf);
+  }
+  const jsonBuf = Buffer.isBuffer(payloadObjOrJsonBuf)
+    ? payloadObjOrJsonBuf
+    : Buffer.from(JSON.stringify(payloadObjOrJsonBuf), 'utf-8');
+  if (acceptsGzip && !IS_VERCEL && jsonBuf.length > 4096) {
+    const gz = zlib.gzipSync(jsonBuf, { level: 1 });
     res.setHeader('Content-Encoding', 'gzip');
     res.setHeader('Vary', 'Accept-Encoding');
     res.setHeader('Content-Length', String(gz.length));
     return res.end(gz);
   }
-  const jsonBuf = Buffer.isBuffer(payloadObjOrJsonBuf)
-    ? payloadObjOrJsonBuf
-    : Buffer.from(JSON.stringify(payloadObjOrJsonBuf), 'utf-8');
   res.setHeader('Content-Length', String(jsonBuf.length));
   return res.end(jsonBuf);
 }
@@ -5843,9 +5897,10 @@ app.all('/api/disconnection-tasks/refresh-sheet', async (_req, res) => {
 app.get('/api/sync-status', async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   const wantRefresh = req.query.refresh === 'true';
+  const minRefreshAgeMs = IS_VERCEL ? 20000 : 8000;
   if (wantRefresh) {
     const discAge = cachedDisconnectionState?.timestamp ? Date.now() - cachedDisconnectionState.timestamp : Infinity;
-    if (discAge > 5000 && activeGasWriteCount === 0) {
+    if (discAge > minRefreshAgeMs && activeGasWriteCount === 0) {
       await fetchDisconnectionTasksFromGoogleSheet().catch(() => {});
     }
   } else if (!cachedDisconnectionState || cachedDisconnectionState.timestamp === 0) {
@@ -5870,15 +5925,16 @@ app.get('/api/disconnection-tasks/changes', async (req, res) => {
 
   const isCold = !cachedDisconnectionState || cachedDisconnectionState.timestamp === 0;
   const ageMs = cachedDisconnectionState?.timestamp ? Date.now() - cachedDisconnectionState.timestamp : Infinity;
+  const staleThresholdMs = IS_VERCEL ? 30000 : 12000;
 
-  if (isCold || blockingRefresh || (forceRefresh && ageMs > 4000)) {
+  if (isCold || blockingRefresh || (forceRefresh && ageMs > (IS_VERCEL ? 15000 : 4000))) {
     if (blockingRefresh) {
       gasCache.delete('getDisconnectionTasks_{}');
       gasCache.delete('entries_{"category":"Disconnection"}');
       gasCache.delete('entries:{"category":"Disconnection"}');
     }
     await fetchDisconnectionTasksFromGoogleSheet();
-  } else if (ageMs > 12000) {
+  } else if (!IS_VERCEL && ageMs > staleThresholdMs) {
     refreshDisconnectionFromSheetInBackground();
   }
 
@@ -5893,8 +5949,8 @@ app.get('/api/disconnection-tasks/changes', async (req, res) => {
   }
 
   if (delta.delta) {
-    const snap = getMergedDiscSnapshot();
-    const stats = computeLocalStats(snap.tasks, workerId, workerName);
+    const merged = getMergedDiscTasks();
+    const stats = computeLocalStats(merged.tasks, workerId, workerName);
     return sendCompressedJsonPayload(req, res, {
       success: true,
       unchanged: false,
@@ -5906,20 +5962,26 @@ app.get('/api/disconnection-tasks/changes', async (req, res) => {
     });
   }
 
-  const snap = getMergedDiscSnapshot();
-  const stats = computeLocalStats(snap.tasks, workerId, workerName);
+  const merged = getMergedDiscTasks();
+  const stats = computeLocalStats(merged.tasks, workerId, workerName);
   return sendCompressedJsonPayload(req, res, {
     success: true,
     unchanged: false,
     delta: false,
     requiresFullResync: true,
-    version: snap.version,
-    tasks: snap.tasks,
+    version: merged.version,
+    tasks: merged.tasks,
     stats
   });
 });
 
 app.get('/api/disconnection-events', (req, res) => {
+  // On Vercel serverless, holding open SSE connections pins functions for maxDuration (60s) and burns massive CPU.
+  // Return 204 so EventSource stops reconnecting immediately and relies on lightweight delta polling instead.
+  if (IS_VERCEL) {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.status(204).end();
+  }
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -5961,7 +6023,8 @@ app.get('/api/disconnection-tasks', async (req, res) => {
   const blockingRefresh = query.blocking === 'true';
 
   if (cachedDisconnectionState && cachedDisconnectionState.timestamp > 0 && Array.isArray(cachedDisconnectionState.tasks)) {
-    const isStale = Date.now() - cachedDisconnectionState.timestamp > 8000;
+    const ageMs = Date.now() - cachedDisconnectionState.timestamp;
+    const isStale = ageMs > (IS_VERCEL ? 30000 : 8000);
     if (blockingRefresh) {
       gasCache.delete('getDisconnectionTasks_{}');
       gasCache.delete('entries_{"category":"Disconnection"}');
@@ -5979,7 +6042,9 @@ app.get('/api/disconnection-tasks', async (req, res) => {
         stats
       });
     }
-    if (forceRefresh || isStale) {
+    if (IS_VERCEL && (forceRefresh || isStale) && activeGasWriteCount === 0 && ageMs > 20000) {
+      await fetchDisconnectionTasksFromGoogleSheet().catch(() => {});
+    } else if (!IS_VERCEL && (forceRefresh || isStale)) {
       refreshDisconnectionFromSheetInBackground();
     }
     const snap = getMergedDiscSnapshot();
@@ -6003,7 +6068,7 @@ app.get('/api/disconnection-tasks', async (req, res) => {
         }),
         'utf-8'
       );
-      const gzipBuffer = zlib.gzipSync(jsonBuffer, { level: 1 });
+      const gzipBuffer = IS_VERCEL ? Buffer.alloc(0) : zlib.gzipSync(jsonBuffer, { level: 1 });
       wCached = { jsonBuffer, gzipBuffer };
       if (snap.workerPayloads.size > 40) {
         snap.workerPayloads.clear();
@@ -6237,7 +6302,7 @@ app.post('/api/disconnection-tasks/upload', async (req, res) => {
     const mergedAllTasks = mergeSheetDisconnectionTasksWithOverlay(cachedDisconnectionState?.tasks || []);
     cachedDisconnectionState = { tasks: mergedAllTasks, timestamp: Date.now() };
     recordDiscDelta(preparedPayloads.length <= 200 ? preparedPayloads : [], [], preparedPayloads.length > 200);
-    try { fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify(mergedAllTasks), 'utf-8'); } catch {}
+    writeCacheJson(DISC_CACHE_FILE, mergedAllTasks);
 
     // Queue Google Sheets writes sequentially in background so upload response is fast and reliable
     const syncRow = (rowPayload: any) => {
@@ -7090,7 +7155,9 @@ app.get('/api/wbsedcl/download-official-pdf', async (req, res) => {
   const report = await fetchOfficialWbsedclReportAsync(cleanId);
   if (report.success && report.pdfBase64) {
     const pdfBuf = Buffer.from(report.pdfBase64, 'base64');
-    try { fs.writeFileSync(outPdf, pdfBuf); } catch {}
+    if (!IS_VERCEL) {
+      try { fs.writeFileSync(outPdf, pdfBuf); } catch {}
+    }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="WBSEDCL_Outstanding_Report_${cleanId}.pdf"`);
     return res.send(pdfBuf);
@@ -7157,9 +7224,7 @@ app.post('/api/disconnection-tasks/assign', async (req, res) => {
 
     saveDiscOverlayToDisk();
     if (cachedDisconnectionState && Array.isArray(cachedDisconnectionState.tasks)) {
-      try {
-        fs.writeFileSync(DISC_CACHE_FILE, JSON.stringify(cachedDisconnectionState.tasks), 'utf-8');
-      } catch {}
+      writeCacheJson(DISC_CACHE_FILE, cachedDisconnectionState.tasks);
     }
     gasCache.clear();
     if (updatedTasksForDelta.length > 0) {
@@ -7314,14 +7379,16 @@ const PAYMENT_UPLOAD_IDEMPOTENCY_TTL_MS = 15 * 60 * 1000;
 const paymentUploadIdempotencyMap = new Map<string, { timestamp: number; result: any }>();
 const inFlightPaymentUploads = new Map<string, Promise<any>>();
 
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of paymentUploadIdempotencyMap.entries()) {
-    if (now - v.timestamp > PAYMENT_UPLOAD_IDEMPOTENCY_TTL_MS) {
-      paymentUploadIdempotencyMap.delete(k);
+if (!IS_VERCEL) {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of paymentUploadIdempotencyMap.entries()) {
+      if (now - v.timestamp > PAYMENT_UPLOAD_IDEMPOTENCY_TTL_MS) {
+        paymentUploadIdempotencyMap.delete(k);
+      }
     }
-  }
-}, 60000).unref();
+  }, 60000).unref();
+}
 
 function normalizePaymentExcelHeader(header: any): string {
   return String(header ?? '')

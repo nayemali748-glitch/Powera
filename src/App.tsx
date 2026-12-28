@@ -774,12 +774,12 @@ export default function App() {
 
     loadData(true, false);
 
-    // Lightweight version-only check every 20s; fetches ONLY newly changed items if backend version advanced
+    // Lightweight version-only check every 45s (paused while tab hidden); fetches ONLY newly changed items if backend version advanced
     const interval = setInterval(() => {
       if (!document.hidden && !inFlightRef.current && !deltaInFlightRef.current) {
         syncChangedOnlyRef.current?.(true);
       }
-    }, 20000);
+    }, 45000);
 
     let pendingSyncVersion = 0;
     let pendingSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -801,7 +801,7 @@ export default function App() {
     const onFocusOrPending = () => {
       if (pendingSyncVersion > discVersionRef.current) {
         flushPendingSync();
-      } else if (!inFlightRef.current && !deltaInFlightRef.current && Date.now() - lastAutoPollTsRef.current >= 5000) {
+      } else if (!inFlightRef.current && !deltaInFlightRef.current && Date.now() - lastAutoPollTsRef.current >= 15000) {
         syncChangedOnlyRef.current?.(false);
       }
     };
@@ -809,7 +809,7 @@ export default function App() {
       if (document.hidden) return;
       if (pendingSyncVersion > discVersionRef.current) {
         flushPendingSync();
-      } else if (!inFlightRef.current && !deltaInFlightRef.current && Date.now() - lastAutoPollTsRef.current >= 5000) {
+      } else if (!inFlightRef.current && !deltaInFlightRef.current && Date.now() - lastAutoPollTsRef.current >= 15000) {
         syncChangedOnlyRef.current?.(false);
       }
     };
@@ -817,11 +817,17 @@ export default function App() {
     window.addEventListener('focus', onFocusOrPending);
     document.addEventListener('visibilitychange', onVisibilityOrPending);
 
-    // Real-time Server-Sent Events subscription for instant zero-refresh multi-user updates
+    // Real-time Server-Sent Events subscription (auto-stops cleanly if serverless backend returns HTTP 204)
     let eventSource: EventSource | null = null;
     try {
       if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
         eventSource = new EventSource('/api/disconnection-events');
+        eventSource.onerror = () => {
+          if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+            try { eventSource.close(); } catch {}
+            eventSource = null;
+          }
+        };
         eventSource.addEventListener('connected', (evt: MessageEvent) => {
           try {
             const payload = JSON.parse(evt.data || '{}');

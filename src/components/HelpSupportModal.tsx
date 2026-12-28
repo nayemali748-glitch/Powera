@@ -68,7 +68,9 @@ export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadMessages();
-      const interval = setInterval(loadMessages, 3000); // Polling every 3s
+      const interval = setInterval(() => {
+        if (!document.hidden) loadMessages();
+      }, 8000);
       return () => clearInterval(interval);
     }
   }, [isOpen, currentUser]);
