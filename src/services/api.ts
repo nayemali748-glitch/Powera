@@ -1478,7 +1478,7 @@ export async function loginUser(loginId: string, password: string): Promise<User
   const cleanId = normalizeUniversalText(loginId).trim();
   const cleanPass = normalizePassword(password);
   if (!cleanId || !cleanPass) {
-    throw new Error('ইউজার আইডি / মোবাইল নম্বর এবং পাসওয়ার্ড প্রয়োজন (User ID / Phone & Password required)');
+    throw new Error('ইউজার আইডি এবং পাসওয়ার্ড প্রয়োজন (User ID & Password required)');
   }
 
   // Clear any stale login session or cached admin flags before authenticating
@@ -1533,8 +1533,6 @@ export async function loginUser(loginId: string, password: string): Promise<User
     const users = await fetchUsers(true);
     const lowerId = cleanId.toLowerCase();
     const cleanIdAlnum = lowerId.replace(/[^a-z0-9]/g, '');
-    const cleanDigits = cleanId.replace(/\D/g, '');
-    const cleanPhone10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : '';
 
     let matchedUser = users.find((u: UserAccount) => {
       if (!u) return false;
@@ -1547,8 +1545,6 @@ export async function loginUser(loginId: string, password: string): Promise<User
       const uNameAlnum = uName.replace(/[^a-z0-9]/g, '');
       const uAgency = normalizeUniversalText((u as any).agencyName || (u as any)['Agency Name'] || (u as any).agency || '').trim().toLowerCase();
       const uAgencyAlnum = uAgency.replace(/[^a-z0-9]/g, '');
-      const uPhoneDigits = normalizeUniversalText(u.phone || '').replace(/\D/g, '');
-      const uPhone10 = uPhoneDigits.length >= 10 ? uPhoneDigits.slice(-10) : uPhoneDigits;
 
       if (uIdNo && uIdNo === lowerId) return true;
       if (cleanIdAlnum && uIdNoAlnum && uIdNoAlnum === cleanIdAlnum) return true;
@@ -1558,13 +1554,11 @@ export async function loginUser(loginId: string, password: string): Promise<User
       if (uAgency && (uAgency === lowerId || (cleanIdAlnum.length >= 3 && uAgencyAlnum === cleanIdAlnum))) return true;
       if (cleanIdAlnum.length >= 3 && (uNameAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uNameAlnum))) return true;
       if (cleanIdAlnum.length >= 3 && uAgencyAlnum && (uAgencyAlnum.includes(cleanIdAlnum) || cleanIdAlnum.includes(uAgencyAlnum))) return true;
-      if (cleanPhone10 && uPhone10 && uPhone10 === cleanPhone10) return true;
-      if (cleanDigits && cleanDigits.length >= 4 && uPhoneDigits && cleanDigits === uPhoneDigits) return true;
       return false;
     });
 
     if (!matchedUser) {
-      throw new Error('ভুল ইউজার আইডি! সঠিক ইউজার আইডি বা মোবাইল নম্বর দিন। (Invalid User ID)');
+      throw new Error('ভুল ইউজার আইডি! সঠিক ইউজার আইডি দিন। (Invalid User ID)');
     }
 
     let passValid = await checkClientPasswordMatch(matchedUser, cleanPass);
@@ -1631,68 +1625,6 @@ export async function loginUser(loginId: string, password: string): Promise<User
   } catch {}
 
   return session;
-}
-
-export async function sendLoginOtp(phone: string): Promise<{ success: boolean; sessionId: string; message: string }> {
-  const resp = await nativeFetch('/api/auth/otp/send-login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone })
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to send login OTP via 2Factor.');
-  }
-  return data;
-}
-
-export async function verifyLoginOtp(phone: string, otp: string, sessionId: string): Promise<UserSession> {
-  const resp = await nativeFetch('/api/auth/otp/verify-login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, otp, sessionId })
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok || !data?.success || !data?.session) {
-    throw new Error(data?.error || 'Invalid OTP. Please check and try again.');
-  }
-  const session: UserSession = data.session;
-  try {
-    localStorage.setItem('power_user_session', JSON.stringify(session));
-    const isSuperAdmin = session.role === 'admin' || session.idNo === '8695716192' || session.idNo === 'admin';
-    if (isSuperAdmin) {
-      localStorage.setItem('power_is_admin', 'true');
-    } else {
-      localStorage.removeItem('power_is_admin');
-    }
-  } catch {}
-  return session;
-}
-
-export async function sendForgotPasswordOtp(phone: string): Promise<{ success: boolean; sessionId: string; message: string }> {
-  const resp = await nativeFetch('/api/auth/otp/send-forgot-password', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone })
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to send password reset OTP.');
-  }
-  return data;
-}
-
-export async function verifyResetPasswordOtp(phone: string, otp: string, sessionId: string, newPassword: string): Promise<{ success: boolean; message: string }> {
-  const resp = await nativeFetch('/api/auth/otp/verify-reset-password', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, otp, sessionId, newPassword })
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok || !data?.success) {
-    throw new Error(data?.error || 'Failed to reset password. Please verify OTP and try again.');
-  }
-  return data;
 }
 
 export async function logoutUser(): Promise<void> {
